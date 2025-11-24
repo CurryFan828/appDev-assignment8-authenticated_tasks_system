@@ -66,8 +66,39 @@ const Task = db.define('Task', {
     }
 });
 
+
+// Define Users model
+const Users = db.define('Users', {
+    id: {
+        autoIncrement: true,
+        primaryKey: true,
+        type: DataTypes.INTEGER
+    },
+    username: {
+        type: DataTypes.STRING,
+        allowNull: false,
+    }, 
+    email: {
+        type: DataTypes.STRING,
+        allowNull: false, // field is required
+    },
+    password: {
+        type: DataTypes.STRING,
+        allowNull: false, // field is required
+    }
+});
+ 
+
+// Define relationships
+Users.hasMany(Project, { foreignKey: 'userId' });
+Project.belongsTo(Users, { foreignKey: 'userId' });
+
+Project.hasMany(Task, { foreignKey: 'projectId' });
+Task.belongsTo(Project, { foreignKey: 'projectId' });
+
+
 // Export for use in other files
-module.exports = { db, Project, Task };
+module.exports = { db, Project, Task, Users };
 
 // Create database and tables
 async function setupDatabase() {

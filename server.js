@@ -1,30 +1,82 @@
 const express = require('express');
-const { db, Project, Task } = require('./database/setup');
+const session = require('express-session');
+const bcrypt = require('bcryptjs');
+
+const { db, Project, Task, Users } = require('./database/setup'); // Use Users model
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Middleware
+// MIDDLEWARE
 app.use(express.json());
 
-// Test database connection
-async function testConnection() {
-    try {
-        await db.authenticate();
-        console.log('Connection to database established successfully.');
-    } catch (error) {
-        console.error('Unable to connect to the database:', error);
+// Session middleware
+app.use(session({
+    secret: "superSecretKey123", // Change to a secure secret in production
+    resave: false,
+    saveUninitialized: false,
+    cookie: { secure: false } // set true if using HTTPS
+}));
+
+// Authentication middleware
+function requireAuth(req, res, next) {
+    if (!req.session.user) {
+        return res.status(401).json({ message: "Not authenticated" });
     }
+    next();
 }
 
-testConnection();
 
-// PROJECT ROUTES
+// REGISTER
+app.post('/api/register', async (req, res) => {
+    const { username, email, password } = req.body;
 
-// GET /api/projects - Get all projects
-app.get('/api/projects', async (req, res) => {
     try {
-        const projects = await Project.findAll();
+        const existing = await Users.findOne({ where: { email } });
+        if (existing) return res.status(400).json({ message: "Email already in use" });
+
+        const hashed = await bcrypt.hash(password, 10);
+        await Users.create({ username, email, password: hashed });
+
+        res.json({ message: "User registered successfully" });
+    } catch (err) {
+        console.error("Registration error:", err);
+        res.status(500).json({ message: "Error registering user" });
+    }
+});
+
+// LOGIN
+app.post('/api/login', async (req, res) => {
+    const { email, password } = req.body;
+
+    try {
+        const user = await Users.findOne({ where: { email } });
+        if (!user) return res.status(401).json({ message: "Email not found" });
+
+        const match = await bcrypt.compare(password, user.password);
+        if (!match) return res.status(401).json({ message: "Incorrect password" });
+
+        // Save session
+        req.session.user = { id: user.id, email: user.email };
+        res.json({ message: "Login successful" });
+    } catch (err) {
+        console.error("Login error:", err);
+        res.status(500).json({ message: "Error logging in" });
+    }
+});
+
+// LOGOUT
+app.post('/api/logout', (req, res) => {
+    req.session.destroy(() => {
+        res.json({ message: "Logged out successfully" });
+    });
+});
+
+
+// GET all projects for logged-in user
+app.get('/api/projects', requireAuth, async (req, res) => {
+    try {
+        const projects = await Project.findAll({ where: { userId: req.session.user.id } });
         res.json(projects);
     } catch (error) {
         console.error('Error fetching projects:', error);
@@ -32,15 +84,13 @@ app.get('/api/projects', async (req, res) => {
     }
 });
 
-// GET /api/projects/:id - Get project by ID
-app.get('/api/projects/:id', async (req, res) => {
+// GET project by ID
+app.get('/api/projects/:id', requireAuth, async (req, res) => {
     try {
-        const project = await Project.findByPk(req.params.id);
-        
-        if (!project) {
-            return res.status(404).json({ error: 'Project not found' });
-        }
-        
+        const project = await Project.findOne({
+            where: { id: req.params.id, userId: req.session.user.id }
+        });
+        if (!project) return res.status(404).json({ error: 'Project not found' });
         res.json(project);
     } catch (error) {
         console.error('Error fetching project:', error);
@@ -48,18 +98,17 @@ app.get('/api/projects/:id', async (req, res) => {
     }
 });
 
-// POST /api/projects - Create new project
-app.post('/api/projects', async (req, res) => {
+// CREATE project
+app.post('/api/projects', requireAuth, async (req, res) => {
     try {
         const { name, description, status, dueDate } = req.body;
-        
         const newProject = await Project.create({
             name,
             description,
             status,
-            dueDate
+            dueDate,
+            userId: req.session.user.id
         });
-        
         res.status(201).json(newProject);
     } catch (error) {
         console.error('Error creating project:', error);
@@ -67,20 +116,16 @@ app.post('/api/projects', async (req, res) => {
     }
 });
 
-// PUT /api/projects/:id - Update existing project
-app.put('/api/projects/:id', async (req, res) => {
+// UPDATE project
+app.put('/api/projects/:id', requireAuth, async (req, res) => {
     try {
         const { name, description, status, dueDate } = req.body;
-        
-        const [updatedRowsCount] = await Project.update(
+        const [updatedRows] = await Project.update(
             { name, description, status, dueDate },
-            { where: { id: req.params.id } }
+            { where: { id: req.params.id, userId: req.session.user.id } }
         );
-        
-        if (updatedRowsCount === 0) {
-            return res.status(404).json({ error: 'Project not found' });
-        }
-        
+        if (updatedRows === 0) return res.status(404).json({ error: 'Project not found' });
+
         const updatedProject = await Project.findByPk(req.params.id);
         res.json(updatedProject);
     } catch (error) {
@@ -89,17 +134,14 @@ app.put('/api/projects/:id', async (req, res) => {
     }
 });
 
-// DELETE /api/projects/:id - Delete project
-app.delete('/api/projects/:id', async (req, res) => {
+// DELETE project
+app.delete('/api/projects/:id', requireAuth, async (req, res) => {
     try {
-        const deletedRowsCount = await Project.destroy({
-            where: { id: req.params.id }
+        const deletedRows = await Project.destroy({
+            where: { id: req.params.id, userId: req.session.user.id }
         });
-        
-        if (deletedRowsCount === 0) {
-            return res.status(404).json({ error: 'Project not found' });
-        }
-        
+        if (deletedRows === 0) return res.status(404).json({ error: 'Project not found' });
+
         res.json({ message: 'Project deleted successfully' });
     } catch (error) {
         console.error('Error deleting project:', error);
@@ -107,9 +149,7 @@ app.delete('/api/projects/:id', async (req, res) => {
     }
 });
 
-// TASK ROUTES
-
-// GET /api/tasks - Get all tasks
+// TASK ROUTES (optional, not protected yet)
 app.get('/api/tasks', async (req, res) => {
     try {
         const tasks = await Task.findAll();
@@ -120,15 +160,10 @@ app.get('/api/tasks', async (req, res) => {
     }
 });
 
-// GET /api/tasks/:id - Get task by ID
 app.get('/api/tasks/:id', async (req, res) => {
     try {
         const task = await Task.findByPk(req.params.id);
-        
-        if (!task) {
-            return res.status(404).json({ error: 'Task not found' });
-        }
-        
+        if (!task) return res.status(404).json({ error: 'Task not found' });
         res.json(task);
     } catch (error) {
         console.error('Error fetching task:', error);
@@ -136,20 +171,12 @@ app.get('/api/tasks/:id', async (req, res) => {
     }
 });
 
-// POST /api/tasks - Create new task
 app.post('/api/tasks', async (req, res) => {
     try {
         const { title, description, completed, priority, dueDate, projectId } = req.body;
-        
         const newTask = await Task.create({
-            title,
-            description,
-            completed,
-            priority,
-            dueDate,
-            projectId
+            title, description, completed, priority, dueDate, projectId
         });
-        
         res.status(201).json(newTask);
     } catch (error) {
         console.error('Error creating task:', error);
@@ -157,20 +184,14 @@ app.post('/api/tasks', async (req, res) => {
     }
 });
 
-// PUT /api/tasks/:id - Update existing task
 app.put('/api/tasks/:id', async (req, res) => {
     try {
         const { title, description, completed, priority, dueDate, projectId } = req.body;
-        
-        const [updatedRowsCount] = await Task.update(
+        const [updatedRows] = await Task.update(
             { title, description, completed, priority, dueDate, projectId },
             { where: { id: req.params.id } }
         );
-        
-        if (updatedRowsCount === 0) {
-            return res.status(404).json({ error: 'Task not found' });
-        }
-        
+        if (updatedRows === 0) return res.status(404).json({ error: 'Task not found' });
         const updatedTask = await Task.findByPk(req.params.id);
         res.json(updatedTask);
     } catch (error) {
@@ -179,17 +200,10 @@ app.put('/api/tasks/:id', async (req, res) => {
     }
 });
 
-// DELETE /api/tasks/:id - Delete task
 app.delete('/api/tasks/:id', async (req, res) => {
     try {
-        const deletedRowsCount = await Task.destroy({
-        where: { id: req.params.id }
-        });
-        
-        if (deletedRowsCount === 0) {
-            return res.status(404).json({ error: 'Task not found' });
-        }
-        
+        const deletedRows = await Task.destroy({ where: { id: req.params.id } });
+        if (deletedRows === 0) return res.status(404).json({ error: 'Task not found' });
         res.json({ message: 'Task deleted successfully' });
     } catch (error) {
         console.error('Error deleting task:', error);
@@ -197,7 +211,18 @@ app.delete('/api/tasks/:id', async (req, res) => {
     }
 });
 
-// Start server
+// TEST DATABASE CONNECTION
+async function testConnection() {
+    try {
+        await db.authenticate();
+        console.log('Connection to database established successfully.');
+    } catch (error) {
+        console.error('Unable to connect to the database:', error);
+    }
+}
+testConnection();
+
+// START SERVER
 app.listen(PORT, () => {
-    console.log(`Server running on port http://localhost:${PORT}`);
+    console.log(`Server running on http://localhost:${PORT}`);
 });
